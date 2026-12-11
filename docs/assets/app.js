@@ -143,20 +143,30 @@ function apply(data) {
   if (stamp) stamp.textContent = `آخر تحديث ${clockTime(data.updated)}`;
 }
 
+// Prefer the live endpoint when the host provides one (Cloudflare), fall back
+// to the file generated at build time (GitHub Pages).
+const FEED_URLS = ['api/news', 'data/news.json'];
+
+async function fetchPayload() {
+  for (const url of FEED_URLS) {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (res.ok) return await res.json();
+    } catch (e) { /* try the next source */ }
+  }
+  return null;
+}
+
 async function load() {
-  try {
-    const res = await fetch('data/news.json', { cache: 'no-store' });
-    if (res.ok) apply(await res.json());
-  } catch (e) { /* leave the skeleton in place */ }
+  const data = await fetchPayload();
+  if (data) apply(data);
 }
 
 // The page reloads the generated payload every few minutes, so a reader who
 // leaves the tab open still sees headlines land without a refresh.
 async function refreshLive() {
   try {
-    const res = await fetch('data/news.json', { cache: 'no-store' });
-    if (!res.ok) return;
-    const live = await res.json();
+    const live = await fetchPayload();
     if (!live || !live.sections) return;
     if (DATA && live.updated === DATA.updated) return;
     const before = DATA;
@@ -351,6 +361,21 @@ function renderRelated(item) {
     : '';
 }
 
+// The feed thumbnail and the first inline image are usually the same photo:
+// drop the inline copy so the article does not show it twice.
+function imageKey(src) {
+  if (!src) return '';
+  const clean = String(src).split('?')[0].split('#')[0];
+  const parts = clean.split('/');
+  return (parts[parts.length - 1] || '').replace(/\.(jpe?g|png|webp|gif)$/i, '');
+}
+
+function dedupeHero(blocks, heroSrc) {
+  const hero = imageKey(heroSrc);
+  if (!hero) return blocks;
+  return blocks.filter((b) => !(b.t === 'img' && imageKey(b.src) === hero));
+}
+
 function blockHTML(b) {
   if (b.t === 'img') {
     return `<figure class="a-fig"><img src="${esc(b.src)}" alt="" loading="lazy" onerror="this.parentNode.remove()"></figure>`;
@@ -370,14 +395,25 @@ function summaryHTML(item, note) {
     ${note ? `<div class="a-note">${note}</div>` : ''}`;
 }
 
-function loadArticleBody(item) {
+async function loadArticleBody(item) {
   const box = $('#aBody');
   if (!box) return;
-  const body = DATA && DATA.bodies ? DATA.bodies[item.id] : null;
-  if (body && Array.isArray(body.blocks) && body.blocks.length) {
-    box.innerHTML = body.blocks.map(blockHTML).join('');
+  const baked = DATA && DATA.bodies ? DATA.bodies[item.id] : null;
+  if (baked && Array.isArray(baked.blocks) && baked.blocks.length) {
+    box.innerHTML = dedupeHero(baked.blocks, item.i).map(blockHTML).join('');
     return;
   }
+  // Stories outside the baked set: ask the live endpoint, if this host has one.
+  try {
+    const res = await fetch(`api/article?u=${encodeURIComponent(item.u)}`, { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.ok && Array.isArray(data.blocks) && data.blocks.length) {
+        box.innerHTML = dedupeHero(data.blocks, item.i).map(blockHTML).join('');
+        return;
+      }
+    }
+  } catch (e) { /* fall through to the summary */ }
   box.innerHTML = summaryHTML(item, 'النص الكامل غير متاح حاليًا، وده ملخص الخبر. تقدر تفتح الخبر الأصلي من الرابط اللي تحت.');
 }
 
